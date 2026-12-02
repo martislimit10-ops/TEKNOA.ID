@@ -1,12 +1,13 @@
 const CONFIG = { ...CONFIG_AWAL };
 let PRODUK = [];                               /* semua laptop (objek Produk), dipakai keranjang & detail */
-const katalog = new KatalogToko(sb);            /* OOP: semua pembacaan produk dari Supabase lewat objek ini (oop.js) */
+const katalog = new KatalogToko(sb);            /* TUGAS 2 (OOP): semua produk dari Supabase lewat objek ini (produk.js) */
 let BANNER = [];
 const DEVICE = window.LM_HP ? 'hp' : 'desktop';
 const PAGE = 12;   /* jumlah produk per halaman; sisanya lewat tombol "Lainnya" */
 const MAKS_QTY = 5;
 const KEY_KERANJANG = 'lm_keranjang';
 /* Akun user. Admin yang baru login diarahkan ke /admin/ (peran dari database); keamanan data tetap di RLS. */
+let SESI = null;   /* TUGAS 3 (OOP: Encapsulation): objek Sesi dari auth.js; peran hanya bisa dibaca lewat getter-nya */
 let USER = null, IS_ADMIN = false, PERAN_PASTI = false;   /* PERAN_PASTI: peran (admin/user) sudah diketahui -> baru tampilkan fitur user */
 const modeUser = () => !!USER && !IS_ADMIN && PERAN_PASTI;  /* fitur user (Akun saya, Permintaan) HANYA untuk user biasa, tidak untuk admin */
 function bukaPanelAdmin() { location.assign((typeof SITUS_ADMIN === 'string' && SITUS_ADMIN) || 'admin/'); }
@@ -107,100 +108,16 @@ document.addEventListener('keydown', e => {
   else if (!storePage.hidden && !document.querySelector('dialog[open]')) tutupToko();
 });
 
-/* ---------- 4. Hero slider (foto + video) ---------- */
-const hero = { slides: [], idx: 0, timer: null, ditahan: false, sig: '' };
-const heroEl = $('#hero'), heroTrack = $('#heroTrack');
-
-function daftarHero() {
-  const utama = DEVICE === 'hp' ? 'hero_hp' : 'hero_desktop';
-  const cadangan = DEVICE === 'hp' ? 'hero_desktop' : 'hero_hp';
-  let l = BANNER.filter(b => b.bagian === utama && b.aktif !== false);
-  if (!l.length) l = BANNER.filter(b => b.bagian === cadangan && b.aktif !== false);
-  return l;
-}
-function renderHero() {
-  const l = daftarHero();
-  const sig = JSON.stringify(l.map(b => [b.id, b.url, b.jenis, b.judul, b.urutan]));
-  if (sig === hero.sig) return;
-  hero.sig = sig; hero.slides = l; hero.idx = 0;
-  clearTimeout(hero.timer);
-
-  if (!l.length) {
-    heroTrack.innerHTML = `<div class="hero-slide"><div class="hero-kosong"><b>Laptop Makassar</b><span>Laptop baru dan bekas berkualitas</span></div></div>`;
-    $('#heroNav').hidden = true; $('#heroCap').textContent = '';
-    return;
-  }
-  heroTrack.innerHTML = l.map((b, i) => `<div class="hero-slide" aria-hidden="${i !== 0}">` + (b.jenis === 'video'
-    ? `<video src="${esc(b.url)}" muted playsinline webkit-playsinline disablepictureinpicture disableremoteplayback preload="${i === 0 ? 'auto' : 'metadata'}" ${l.length === 1 ? 'loop' : ''}></video>`
-    : `<img src="${esc(b.url)}" alt="${esc(b.judul || 'Promo Laptop Makassar')}" ${i === 0 ? '' : 'loading="lazy"'} ${fotoErr}>`) + `</div>`).join('');
-  $$('video', heroTrack).forEach((v, i) => {
-    v.addEventListener('ended', () => { if (hero.slides.length > 1) heroKe(hero.idx + 1); });
-    v.muted = true; v.defaultMuted = true;   /* video hero selalu tanpa suara (autoplay tidak diblokir browser) */
-    v.addEventListener('error', () => videoRusak(v));
-    /* codec tidak didukung (mis. HEVC/H.265, 10-bit): metadata terbaca tapi gambar tidak ada (lebar 0) -> layar hitam */
-    const cek = () => { if (!v.videoWidth) videoRusak(v); };
-    v.addEventListener('loadedmetadata', cek);
-    v.addEventListener('loadeddata', cek);
-  });
-  $('#heroBars').innerHTML = l.map((_, i) => `<button type="button" aria-label="Slide ${i + 1}" data-i="${i}"></button>`).join('');
-  $('#heroNav').hidden = l.length < 2;
-  heroKe(0, true);
-}
-/* video yang tidak bisa ditampilkan: ganti dengan slide kosong bermerek (bukan layar hitam) dan lanjut ke slide berikutnya */
-function videoRusak(v) {
-  const slide = v.closest('.hero-slide'); if (!slide || slide.dataset.rusak) return;
-  slide.dataset.rusak = '1';
-  const aktif = heroTrack.children[hero.idx] === slide;
-  slide.innerHTML = `<div class="hero-kosong"><b>Laptop Makassar</b><span>Laptop baru dan bekas berkualitas</span></div>`;
-  if (aktif) jadwalkanHero(3000);
-}
-function slideAktif() { return hero.slides[hero.idx]; }
-function videoAktif() { return heroTrack.children[hero.idx]?.querySelector('video') || null; }
-function jadwalkanHero(ms) {
-  clearTimeout(hero.timer);
-  if (hero.slides.length < 2 || hero.ditahan) return;
-  hero.timer = setTimeout(() => heroKe(hero.idx + 1), ms);
-}
-function heroKe(i, awal = false) {
-  const n = hero.slides.length; if (!n) return;
-  hero.idx = ((i % n) + n) % n;
-  heroTrack.style.transform = `translateX(-${hero.idx * 100}%)`;
-  $$('.hero-slide', heroTrack).forEach((s, k) => s.setAttribute('aria-hidden', String(k !== hero.idx)));
-  $$('#heroBars button').forEach((b, k) => b.setAttribute('aria-current', String(k === hero.idx)));
-  const s = slideAktif();
-  $('#heroCap').textContent = s.judul || '';
-  $$('video', heroTrack).forEach(v => { v.pause(); v.currentTime = 0; v.muted = true; });
-  clearTimeout(hero.timer);
-  if (s.jenis === 'video') {
-    const v = videoAktif();
-    if (v && v.closest('.hero-slide')?.dataset.rusak) jadwalkanHero(3000);
-    else if (v && !hero.ditahan) v.play().catch(() => jadwalkanHero(6000));
-  } else jadwalkanHero(5500);
-}
-function heroTahan(ya) {
-  hero.ditahan = ya;
-  const v = videoAktif();
-  if (ya) { clearTimeout(hero.timer); if (v) v.pause(); }
-  else if (slideAktif()) {
-    if (v) v.play().catch(() => {});
-    else if (slideAktif().jenis !== 'video') jadwalkanHero(5500);
-  }
-}
-$('#heroBars').addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (b) heroKe(+b.dataset.i); });
-pasangGeser(heroEl, d => heroKe(hero.idx + d));
-document.addEventListener('visibilitychange', () => heroTahan(document.hidden || !storePage.hidden));
-
-/* Geser jari/mouse kiri-kanan */
-function pasangGeser(el, aksi) {
-  let x0 = null, y0 = 0;
-  el.addEventListener('pointerdown', e => { if (e.target.closest('button')) return; x0 = e.clientX; y0 = e.clientY; });
-  el.addEventListener('pointerup', e => {
-    if (x0 === null) return;
-    const dx = e.clientX - x0, dy = e.clientY - y0; x0 = null;
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) aksi(dx < 0 ? 1 : -1);
-  });
-  el.addEventListener('pointercancel', () => { x0 = null; });
-}
+/* ---------- 4. Hero slider (foto + video) ----------
+   TUGAS 1 (OOP: Class & Object). Seluruh logika slider ada di kelas HeroSlider (hero.js).
+   Di sini cukup MEMBUAT objek dari kelas itu, lalu memanggil method-nya. */
+const hero = new HeroSlider({
+  perangkat: DEVICE,
+  elemen: $('#hero'), track: $('#heroTrack'),
+  bars: $('#heroBars'), nav: $('#heroNav'), caption: $('#heroCap')
+});
+const renderHero = () => hero.perbarui(BANNER);      /* dipanggil tiap data banner dimuat ulang */
+document.addEventListener('visibilitychange', () => hero.tahan(document.hidden || !storePage.hidden));
 
 /* ---------- 5. Galeri "Kunjungi toko kami" (maks. 4 foto, dikelola dari admin) [PATCH-GALERI] ---------- */
 const GALERI_MAKS = 4;
@@ -385,7 +302,7 @@ function sinkronToko() {
   if (storePage.hidden !== buka) return;
   storePage.hidden = !buka;
   $('#app').inert = buka;
-  heroTahan(buka);
+  hero.tahan(buka);
   if (buka) storePage.scrollTop = 0;
 }
 function bukaToko() {
@@ -419,7 +336,7 @@ async function muatFilter(diam = false) {
   state.gagal = false;
   if (!diam) { state.memuat = true; renderKatalog(); }
   try {
-    const r = await katalog.ambil({ kat: state.kategori, tag: state.tag || null });   /* overloading bentuk objek */
+    const r = await katalog.ambil({ kat: state.kategori, tag: state.tag || null });
     if (nomor !== nomorFilter) return;                  /* klik filter yang lebih baru sudah jalan: abaikan hasil lama */
     state.hasil = r.data;
   } catch (e) {
@@ -684,16 +601,15 @@ async function muatSemua() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && Date.now() - terakhirMuat > 20000) muatSemua();
 });
-let timerRealtime = null;
-try {
-  sb.channel('perubahan-toko')
-    .on('postgres_changes', { event: '*', schema: 'public' }, p => {
-      if (p && (p.table === 'permintaan_stok' || p.table === 'notifications')) { jadwalMuatAkunMinta(); return; }   /* data akun: bukan data katalog */
-      if (p && ['cart_items', 'profiles'].includes(p.table)) return;
-      clearTimeout(timerRealtime); timerRealtime = setTimeout(muatSemua, 400);
-    })
-    .subscribe();
-} catch (e) { console.warn('Realtime tidak aktif:', e); }
+/* TUGAS 5 (OOP: Constructor): langganan realtime dibuat lewat objek PendengarRealtime (realtime.js).
+   Constructor-nya memeriksa parameter, mengisi nilai bawaan, lalu langsung menyalakan langganan. */
+const realtimeToko = new PendengarRealtime(sb, 'perubahan-toko', {
+  saatBerubah: p => {
+    if (p && (p.table === 'permintaan_stok' || p.table === 'notifications')) { jadwalMuatAkunMinta(); return; }   /* data akun: bukan data katalog */
+    if (p && ['cart_items', 'profiles'].includes(p.table)) return;
+    realtimeToko.tunda(muatSemua);                                    /* tunggu 400 ms, lalu muat ulang katalog sekali saja */
+  }
+});
 
 /* ---------- 10c. Layar muat: hilang setelah data pertama masuk (maks. 3 detik) ---------- */
 const splash = $('#splash'), splashMulai = Date.now();
@@ -706,7 +622,7 @@ function tutupSplash() {
 setTimeout(tutupSplash, 3000);
 
 /* ---------- 10d. Akun Google, keranjang cloud, permintaan stok ---------- */
-/* Satu login untuk semua. Admin atau bukan ditentukan database (LMAuth.cekAdmin -> is_admin()).
+/* Satu login untuk semua. Admin atau bukan ditentukan database (LMAuth.cekPeran -> get_my_role(), hasilnya dibungkus objek Sesi).
    Admin yang baru saja login otomatis diarahkan ke /admin/; user biasa tetap di katalog. */
 let sinkronUser = null;                 /* id user yang keranjangnya sudah disinkronkan */
 let snapCloud = new Map();              /* product_id -> qty di cloud (terakhir diketahui) */
@@ -1015,7 +931,7 @@ async function terapkanSesi(evt, session) {
   const idLama = USER ? USER.id : null;
   USER = u;
   if (!u) {
-    IS_ADMIN = false; PERAN_PASTI = false; MINTA = []; NOTIF = []; sinkronUser = null; clearTimeout(timerSinkron); timerSinkron = null;
+    SESI = null; IS_ADMIN = false; PERAN_PASTI = false; MINTA = []; NOTIF = []; sinkronUser = null; clearTimeout(timerSinkron); timerSinkron = null;
     if (idLama && evt === 'SIGNED_OUT') {
       const sengaja = LMAuth.keluarSengaja; LMAuth.keluarSengaja = false;
       if (!sengaja) toast('Sesi kamu berakhir. Silakan masuk lagi.', 'info');   /* bukan tombol Keluar -> sesi habis / keluar dari tab lain */
@@ -1029,7 +945,8 @@ async function terapkanSesi(evt, session) {
      Penentu sebenarnya tetap database (get_my_role / is_admin) dan RLS. */
   if (idLama !== u.id) {
     let p = null; try { p = localStorage.getItem('lm_peran_' + u.id); } catch (e) {}
-    IS_ADMIN = p === 'admin'; PERAN_PASTI = p === 'admin' || p === 'user';
+    SESI = new Sesi(u, p === 'admin' || p === 'user' ? p : null);   /* peran cache dibungkus objek Sesi */
+    IS_ADMIN = SESI.adalahAdmin; PERAN_PASTI = SESI.peranPasti;
   }
   renderAkun();
   if (sinkronUser === u.id) return;                                  /* event ulang (refresh token, dll.) */
@@ -1046,10 +963,11 @@ async function terapkanSesi(evt, session) {
             jadi bisa bolak-balik website <-> panel dengan klik "Admin" / "Lihat website".
    LAINNYA: user biasa -> fitur user (permintaan stok, notifikasi). */
 async function tetapkanPeran(u, loginBaru, percobaan) {
-  const admin = await LMAuth.cekAdmin();                             /* true / false / null (gagal diperiksa) */
+  const peran = await LMAuth.cekPeran();                             /* 'user' | 'admin' | 'owner' | null (gagal diperiksa) */
   if (!USER || USER.id !== u.id) return;                             /* user berganti/keluar saat memeriksa */
-  if (admin !== null) {
-    IS_ADMIN = admin === true; PERAN_PASTI = true;
+  if (peran !== null) {
+    if (SESI) SESI.perbaruiPeran(peran); else SESI = new Sesi(u, peran);   /* satu-satunya jalan mengubah peran */
+    IS_ADMIN = SESI.adalahAdmin; PERAN_PASTI = SESI.peranPasti;
     try { localStorage.setItem('lm_peran_' + u.id, IS_ADMIN ? 'admin' : 'user'); } catch (e) {}
   }
   if (IS_ADMIN) {
@@ -1059,12 +977,12 @@ async function tetapkanPeran(u, loginBaru, percobaan) {
     if (loginBaru) toast('Masuk sebagai admin. Klik "Admin" untuk membuka panel.', 'sukses');
     return;
   }
-  if (admin === null && percobaan < 2) {                             /* gagal periksa (jaringan): jangan dulu dianggap user, coba lagi */
+  if (peran === null && percobaan < 2) {                             /* gagal periksa (jaringan): jangan dulu dianggap user, coba lagi */
     setTimeout(() => { if (USER && USER.id === u.id) tetapkanPeran(u, loginBaru, percobaan + 1); }, 4000);
     return;
   }
   PERAN_PASTI = true;
-  if (loginBaru && admin === false) toast('Berhasil masuk. Halo, ' + (namaUser(u).split(' ')[0] || 'selamat datang') + '!', 'sukses');
+  if (loginBaru && peran === 'user') toast('Berhasil masuk. Halo, ' + (namaUser(u).split(' ')[0] || 'selamat datang') + '!', 'sukses');
   await Promise.all([
     muatMinta().catch(e => console.warn('Permintaan belum bisa dimuat:', e)),
     muatNotif().catch(e => console.warn('Notifikasi belum bisa dimuat:', e)),

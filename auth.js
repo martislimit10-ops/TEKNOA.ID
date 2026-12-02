@@ -1,3 +1,51 @@
+/* =====================================================================
+   TUGAS 3 - AUTENTIKASI, AKUN & PERMINTAAN STOK
+   Konsep OOP : ENCAPSULATION (enkapsulasi / membungkus data)
+   Kelas      : Sesi   (data pengguna yang sedang login beserta perannya)
+
+   Cara menjelaskan ke dosen:
+   - Encapsulation = data disembunyikan di dalam kelas, dan hanya bisa disentuh lewat
+     "pintu resmi" (getter dan method) yang kita atur sendiri.
+   - Di kelas Sesi, #id, #email, dan #peran bertanda # artinya PRIVATE: kode di luar kelas
+     TIDAK bisa membaca atau mengubahnya langsung. Contoh di Console browser:
+         sesi.#peran           -> error (tidak bisa diakses)
+         sesi.peran = 'admin'  -> error (sengaja dilarang oleh setter)
+   - Peran hanya bisa berubah lewat perbaruiPeran(), dan method itu menolak nilai ngawur.
+     Jadi orang tidak bisa "menjadikan dirinya admin" dari Console. (Keamanan sebenarnya
+     tetap di database lewat RLS; kelas ini menjaga agar kode di browser juga rapi dan konsisten.)
+   ===================================================================== */
+class Sesi {
+  static PERAN_SAH = ['user', 'admin', 'owner'];
+
+  #id;        // id pengguna dari Supabase Auth
+  #email;     // email pengguna
+  #peran;     // 'user' | 'admin' | 'owner' | null (null = belum diketahui / gagal diperiksa)
+
+  /* Constructor: menyiapkan data awal dan memvalidasi peran */
+  constructor(user, peran = null) {
+    this.#id = user && user.id;
+    this.#email = (user && user.email) || '';
+    this.#peran = Sesi.PERAN_SAH.includes(peran) ? peran : null;
+  }
+
+  /* ----- GETTER: pintu resmi untuk MEMBACA data ----- */
+  get id() { return this.#id; }
+  get email() { return this.#email; }
+  get peran() { return this.#peran; }
+  get peranPasti() { return this.#peran !== null; }                       // peran sudah diketahui?
+  get adalahAdmin() { return this.#peran === 'admin' || this.#peran === 'owner'; }
+  get adalahOwner() { return this.#peran === 'owner'; }
+
+  /* ----- SETTER yang sengaja dilarang: peran tidak boleh diubah dengan  sesi.peran = ... ----- */
+  set peran(_) { throw new Error('Peran tidak boleh diubah langsung. Gunakan perbaruiPeran() dengan hasil dari database.'); }
+
+  /* ----- METHOD: satu-satunya jalan MENGUBAH peran, dengan validasi ----- */
+  perbaruiPeran(peranBaru) {
+    if (!Sesi.PERAN_SAH.includes(peranBaru)) throw new RangeError('Peran tidak dikenal: ' + peranBaru);
+    this.#peran = peranBaru;
+  }
+}
+
 const LMAuth = (() => {
   const KEY_TANDA = 'lm_login_baru';
   let gsiSiap = false, noncePolos = '';
@@ -127,20 +175,27 @@ const LMAuth = (() => {
     if (error) { api.hapusTanda(); throw api.ramahGalat(error, 'email'); }
   };
 
-  /* Admin atau bukan, ditentukan database (get_my_role, cadangan is_admin). Email admin TIDAK ada di kode.
-     Hasil: true/false, atau null bila gagal diperiksa. Peran ditulis ke Console untuk diagnosa. */
-  api.cekAdmin = async () => {
+  /* Peran akun ditentukan DATABASE (get_my_role, cadangan is_admin). Email admin TIDAK ada di kode.
+     Hasil: 'user' | 'admin' | 'owner', atau null bila gagal diperiksa (jaringan/server).
+     Hasil ini dibungkus objek Sesi oleh script.js. Peran ditulis ke Console untuk diagnosa. */
+  api.cekPeran = async () => {
     for (let i = 0; i < 3; i++) {
       try {
         const r = await sb.rpc('get_my_role');
-        if (!r.error && typeof r.data === 'string') { console.info('[TEKNOA] peran akun:', r.data); return r.data === 'admin' || r.data === 'owner'; }
+        if (!r.error && typeof r.data === 'string') { console.info('[TEKNOA] peran akun:', r.data); return r.data; }
         const a = await sb.rpc('is_admin');
-        if (!a.error) { console.info('[TEKNOA] is_admin:', a.data); return a.data === true; }
+        if (!a.error) { console.info('[TEKNOA] is_admin:', a.data); return a.data === true ? 'admin' : 'user'; }
         console.warn('[TEKNOA] cek admin gagal:', (r.error && r.error.message) || '', (a.error && a.error.message) || '');
       } catch (e) { console.warn('[TEKNOA] cek admin error:', e); }
       await new Promise(r => setTimeout(r, 400 * (i + 1)));
     }
-    return null;   /* gagal diperiksa (jaringan/server) -- BEDA dengan false (memang bukan admin) */
+    return null;   /* gagal diperiksa (jaringan/server) -- BEDA dengan 'user' (memang bukan admin) */
+  };
+
+  /* Versi ringkas: true/false, atau null bila gagal diperiksa */
+  api.cekAdmin = async () => {
+    const p = await api.cekPeran();
+    return p === null ? null : (p === 'admin' || p === 'owner');
   };
 
   api.keluar = async () => {

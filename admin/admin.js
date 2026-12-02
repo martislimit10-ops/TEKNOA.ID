@@ -33,15 +33,8 @@ const pesanGalat = e => {
 function setPesan(el, teks, galat = false) {
   el.textContent = teks || ''; el.classList.toggle('galat', !!galat); if (el.hasAttribute('hidden') || el.id.startsWith('pesanProduk')) el.hidden = !teks;
 }
-const penanda = `/storage/v1/object/public/${BUCKET}/`;
-function pathStorage(url) {
-  const i = String(url || '').indexOf(penanda);
-  return i < 0 ? null : decodeURIComponent(url.slice(i + penanda.length).split('?')[0]);
-}
-async function hapusFileStorage(url) {
-  const p = pathStorage(url);
-  if (p) { try { await sb.storage.from(BUCKET).remove([p]); } catch (e) { console.warn('Gagal hapus file lama:', e); } }
-}
+/* TUGAS 4 (OOP: Overloading): unggah/hapus file lewat objek PenyimpanMedia (admin/media.js) */
+const media = new PenyimpanMedia(sb, BUCKET, BATAS_MB);
 /* Cek video sebelum diunggah: kalau browser tidak bisa men-decode gambarnya (mis. HEVC/H.265, 10-bit), videoWidth = 0
    dan di website hasilnya layar hitam. Video seperti itu ditolak di sini supaya tidak ikut tersimpan. */
 function videoBisaDiputar(file) {
@@ -64,30 +57,6 @@ function cekFoto(file, gif = false) {
   if (!ok.includes(file.type)) throw new Error(`"${file.name}": jenis file tidak didukung. Pakai JPG, PNG, atau WebP.`);
   if (file.size > BATAS_FOTO_MB * 1024 * 1024) throw new Error(`"${file.name}" lebih dari ${BATAS_FOTO_MB} MB.`);
 }
-function kompres(file, maks = 1920, kualitas = 0.85) {
-  return new Promise((ok, gagal) => {
-    const img = new Image(), u = URL.createObjectURL(file);
-    img.onload = () => {
-      const s = Math.min(1, maks / Math.max(img.width, img.height));
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
-      c.toBlob(b => { URL.revokeObjectURL(u); b ? ok(b) : gagal(new Error('Gagal memproses gambar')); }, 'image/jpeg', kualitas);
-    };
-    img.onerror = () => { URL.revokeObjectURL(u); gagal(new Error('Gambar tidak bisa dibaca')); };
-    img.src = u;
-  });
-}
-async function unggah(file, folder) {
-  let blob = file, ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
-  if (file.type.startsWith('image/') && !/gif|svg/.test(file.type)) { blob = await kompres(file); ext = 'jpg'; }
-  if (blob.size > BATAS_MB * 1024 * 1024) throw new Error(`"${file.name}" lebih dari ${BATAS_MB} MB`);
-  const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-  const { error } = await sb.storage.from(BUCKET).upload(path, blob, { cacheControl: '31536000', upsert: false, contentType: blob.type || file.type });
-  if (error) throw error;
-  return sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
-}
-
 /* ---------- Sesi ----------
    Panel TIDAK punya halaman login sendiri. Login hanya lewat website utama (tombol "Log in"); sesinya dipakai bersama.
    Peran diperiksa database (AdminAuth.peran).
@@ -283,7 +252,7 @@ function buatManajerMedia(root, bagian) {
       /* 1) hapus  2) ubah yang lama  3) unggah + tambah yang baru (urutan ini menjaga batas 4 foto toko) */
       for (const x of items.filter(x => x.hapus && x.id)) {
         const { error } = await sb.from('banner').delete().eq('id', x.id); if (error) throw error;
-        await hapusFileStorage(x.url);
+        await media.hapus(x.url);
       }
       const sisa = items.filter(x => !x.hapus);
       for (const [i, x] of sisa.entries()) {
@@ -295,9 +264,9 @@ function buatManajerMedia(root, bagian) {
       for (const [i, x] of sisa.entries()) {
         if (!x.file) continue;
         setPesan(elPesan, `Mengunggah ${x.file.name}...`);
-        const url = await unggah(x.file, bagian);
+        const url = await media.unggah(x.file, bagian);          /* overloading bentuk 2: (file, folder) */
         const { error } = await sb.from('banner').insert({ bagian, jenis: x.jenis, url, judul: x.judul.trim() || null, urutan: i + 1, aktif: x.aktif });
-        if (error) { await hapusFileStorage(url); throw error; }
+        if (error) { await media.hapus(url); throw error; }
       }
       await muat();
       setPesan(elPesan, 'Tersimpan. Tampilan website terbarui otomatis.'); toast('Tersimpan');
@@ -451,7 +420,7 @@ async function hapusProduk(p) {
   if (!confirm(`Hapus "${namaLengkap(p)}" dari toko? Foto-fotonya dan permintaan stok untuk produk ini ikut dihapus. Tindakan ini tidak bisa dibatalkan.`)) return false;
   const { error } = await sb.from('produk').delete().eq('id', p.id);
   if (error) { toast('Gagal menghapus: ' + pesanGalat(error), 'galat'); return false; }
-  for (const u of urlFoto(p)) await hapusFileStorage(u);
+  for (const u of urlFoto(p)) await media.hapus(u);
   toast('Produk dihapus', 'sukses'); muatProduk(); return true;
 }
 $('#daftarProduk').addEventListener('click', async e => {
@@ -473,8 +442,13 @@ formProduk.addEventListener('submit', async e => {
     if (!Number.isFinite(harga) || harga < 0) throw new Error('Harga tidak valid');
     const normal = Number($('#p-normal').value) || null;
     const final = [];
+    /* overloading bentuk 3: unggah BANYAK file sekaligus -> daftar URL (urutan sama dengan daftar file) */
+    const fileBaru = galeri.filter(g => g.file).map(g => g.file);
+    if (fileBaru.length) b.textContent = 'Mengunggah foto...';
+    const urlBaruProduk = fileBaru.length ? await media.unggah(fileBaru, 'produk') : [];
+    let k = 0;
     for (const g of galeri) {
-      if (g.file) { b.textContent = 'Mengunggah foto...'; const u = await unggah(g.file, 'produk'); baru.push(u); final.push(u); }
+      if (g.file) { const u = urlBaruProduk[k++]; baru.push(u); final.push(u); }
       else final.push(g.url);
     }
     const isi = {
@@ -485,8 +459,8 @@ formProduk.addEventListener('submit', async e => {
       spek: { processor: $('#p-proc').value.trim(), ram: $('#p-ram').value.trim(), storage: $('#p-storage').value.trim(), vga: $('#p-vga').value.trim(), layar: $('#p-layar').value.trim() }
     };
     const { error } = editId !== null ? await sb.from('produk').update(isi).eq('id', editId) : await sb.from('produk').insert(isi);
-    if (error) { for (const u of baru) await hapusFileStorage(u); throw error; }
-    for (const u of galeriAsli.filter(u => !final.includes(u))) await hapusFileStorage(u);   /* foto yang dibuang/diganti */
+    if (error) { for (const u of baru) await media.hapus(u); throw error; }
+    for (const u of galeriAsli.filter(u => !final.includes(u))) await media.hapus(u);   /* foto yang dibuang/diganti */
     dlgProduk.close(); toast('Produk tersimpan. Website utama terbarui otomatis.', 'sukses'); muatProduk();
   } catch (err) { console.error(err); pesan.textContent = 'Gagal menyimpan: ' + pesanGalat(err); pesan.hidden = false; }
   finally { b.disabled = false; b.textContent = 'Simpan produk'; }
@@ -613,12 +587,11 @@ async function ubahStatusMinta(e) {
 $('#daftarPermintaan').addEventListener('click', ubahStatusMinta);
 $('#dashPermintaan').addEventListener('click', ubahStatusMinta);
 /* Sinkron otomatis (pengganti tombol "Muat ulang"): permintaan baru dari website muncul tanpa refresh. */
-try {
-  let tm = null;
-  sb.channel('admin-permintaan').on('postgres_changes', { event: '*', schema: 'public', table: 'permintaan_stok' }, () => {
-    clearTimeout(tm); tm = setTimeout(() => { if (sudahMuat) muatPermintaan(); }, 400);
-  }).subscribe();
-} catch (e) { console.warn('realtime admin permintaan nonaktif', e); }
+/* TUGAS 5 (OOP: Constructor): objek PendengarRealtime (realtime.js), kali ini hanya mendengarkan tabel permintaan_stok. */
+const realtimeAdmin = new PendengarRealtime(sb, 'admin-permintaan', {
+  tabel: 'permintaan_stok',
+  saatBerubah: () => realtimeAdmin.tunda(() => { if (sudahMuat) muatPermintaan(); })
+});
 
 async function muatDashboard() {
   try { await ambilPermintaan(); gambarPermintaan(); } catch (e) { $('#dashPermintaan').innerHTML = `<div class="kosong">${esc(pesanGalat(e))}</div>`; }
@@ -696,7 +669,7 @@ formU.addEventListener('submit', async e => {
   btn.disabled = true; setPesan(pesan, 'Menyimpan...');
   let urlBaru = null;
   try {
-    if (fotoUnggulanBaru) urlBaru = await unggah(fotoUnggulanBaru, 'unggulan');
+    if (fotoUnggulanBaru) urlBaru = await media.unggah({ file: fotoUnggulanBaru, folder: 'unggulan' });   /* overloading bentuk 4: objek opsi */
     const isi = {
       judul: $('#u-judul').value.trim(), sub_judul: $('#u-sub').value.trim() || null, label: $('#u-label').value.trim() || null,
       grup: $('#u-grup').value, kategori_toko: $('#u-kat').value.trim() || 'macbook', urutan: parseInt($('#u-urut').value, 10) || 0,
@@ -709,10 +682,10 @@ formU.addEventListener('submit', async e => {
     const { data, error } = await q.select('id');
     if (error) throw error;
     if (!data || !data.length) throw new Error('Tidak ada data yang tersimpan (periksa izin admin).');
-    if (urlBaru && unggulanAktif && unggulanAktif.foto_url.startsWith('http')) await hapusFileStorage(unggulanAktif.foto_url);
+    if (urlBaru && unggulanAktif && unggulanAktif.foto_url.startsWith('http')) await media.hapus(unggulanAktif.foto_url);
     dlgU.close(); toast('Kartu tersimpan. Website terbarui otomatis.', 'sukses'); muatUnggulanAdmin();
   } catch (err) {
-    if (urlBaru) await hapusFileStorage(urlBaru);               /* jangan tinggalkan foto yatim bila simpan gagal */
+    if (urlBaru) await media.hapus(urlBaru);               /* jangan tinggalkan foto yatim bila simpan gagal */
     console.error(err); setPesan(pesan, 'Gagal menyimpan: ' + pesanGalat(err), true);
   } finally { btn.disabled = false; }
 });
@@ -720,7 +693,7 @@ $('#btnHapusUnggulan').addEventListener('click', async () => {
   const u = unggulanAktif; if (!u || !confirm(`Hapus kartu "${u.judul}" dari beranda?`)) return;
   const { error } = await sb.from('produk_unggulan').delete().eq('id', u.id);
   if (error) return toast('Gagal menghapus: ' + pesanGalat(error), 'galat');
-  if (u.foto_url.startsWith('http')) await hapusFileStorage(u.foto_url);
+  if (u.foto_url.startsWith('http')) await media.hapus(u.foto_url);
   dlgU.close(); toast('Kartu dihapus', 'sukses'); muatUnggulanAdmin();
 });
 
